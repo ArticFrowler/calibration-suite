@@ -1,8 +1,9 @@
 [package]
 name = "calibration-suite"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Calibration and gauge tracking"
+license = "MIT"
+authors = ["Calibration Suite contributors"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -19,9 +20,31 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+tauri-plugin-dialog = "2"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+# External databases (connections): SQL Server via tiberius, PostgreSQL and MySQL via sqlx.
+tokio = { version = "1", features = ["net", "rt", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73", "chrono", "rust_decimal", "sql-browser-tokio"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "mysql", "chrono", "rust_decimal"] }
+rust_decimal = "1"
+# Passwords for external databases go in the system keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# Sign-in passwords (hashed) and local API keys.
+argon2 = "0.5"
+password-hash = { version = "0.5", features = ["getrandom"] }
+sha2 = "0.10"
+# Spreadsheet connections: read xlsx/xls/ods, write xlsx, read and write CSV.
+calamine = "0.40"
+rust_xlsxwriter = { version = "0.107", default-features = false }
+csv = "1"
+# The local API.
+tiny_http = "0.12"
+# Due-gauge emails over the company's SMTP server.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "hostname"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

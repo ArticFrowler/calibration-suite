@@ -1,1 +1,178 @@
 @import "tailwindcss";
+
+/*
+ * Theme tokens (D8).
+ * Every neutral (zinc-*) and accent (indigo-*) class in the app reads these variables, so the
+ * theme, accent colour, font and text size change by swapping variable values at runtime.
+ * New screens should keep using zinc-* for neutrals and indigo-* for the accent.
+ * "inline" makes the utilities use var(...) directly, so runtime changes apply.
+ */
+@theme inline {
+  --color-zinc-50: var(--neutral-50);
+  --color-zinc-100: var(--neutral-100);
+  --color-zinc-200: var(--neutral-200);
+  --color-zinc-300: var(--neutral-300);
+  --color-zinc-400: var(--neutral-400);
+  --color-zinc-500: var(--neutral-500);
+  --color-zinc-600: var(--neutral-600);
+  --color-zinc-700: var(--neutral-700);
+  --color-zinc-800: var(--neutral-800);
+  --color-zinc-900: var(--neutral-900);
+  --color-zinc-950: var(--neutral-950);
+
+  --color-indigo-50: var(--accent-50);
+  --color-indigo-100: var(--accent-100);
+  --color-indigo-200: var(--accent-200);
+  --color-indigo-300: var(--accent-300);
+  --color-indigo-400: var(--accent-400);
+  --color-indigo-500: var(--accent-500);
+  --color-indigo-600: var(--accent-600);
+  --color-indigo-700: var(--accent-700);
+  --color-indigo-800: var(--accent-800);
+  --color-indigo-900: var(--accent-900);
+  --color-indigo-950: var(--accent-950);
+
+  --font-sans: var(--app-font);
+
+  /* Small text a step larger than Tailwind's 12px, the size most of the app is set in. */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.2rem;
+}
+
+:root {
+  /* Tells the system the page is dark, so native controls (dropdown lists, scrollbars,
+     date pickers) are drawn dark too. */
+  color-scheme: dark;
+
+  /* Dark scale: a soft slate rather than pure black and white, so large dark areas and bright
+     text don't glare, and the grey helper text is easier to read. */
+  --neutral-50: #f1f2f4;
+  --neutral-100: #e6e7ea;
+  --neutral-200: #d3d5da;
+  --neutral-300: #b9bcc3;
+  --neutral-400: #9ea2ab;
+  --neutral-500: #81858f;
+  --neutral-600: #5c606a;
+  --neutral-700: #3e424b;
+  --neutral-800: #2b2e35;
+  --neutral-900: #1d1f24;
+  --neutral-950: #141519;
+
+  /* Accent defaults to indigo; Settings can swap in another palette (utils/theme.ts). */
+  --accent-50: #eef2ff;
+  --accent-100: #e0e7ff;
+  --accent-200: #c7d2fe;
+  --accent-300: #a5b4fc;
+  --accent-400: #818cf8;
+  --accent-500: #6366f1;
+  --accent-600: #4f46e5;
+  --accent-700: #4338ca;
+  --accent-800: #3730a3;
+  --accent-900: #312e81;
+  --accent-950: #1e1b4b;
+
+  --app-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  /* Size: every size in the app (text, boxes, gaps, side bar) is in rem, so the root size scales
+     the whole UI. It grows with the window, by width and height, whichever is tighter, between 14px
+     and 21px (about 16px at 1500 × 950, 17.6px at 1920 × 1080, 20px at 2560 × 1440). The Text size
+     setting multiplies it. */
+  --app-scale: 1;
+  font-size: calc(var(--app-scale) * clamp(14px, min(0.42vw + 9.5px, 1.05vh + 6.5px), 21px));
+}
+
+/* Light theme: the neutral scale is flipped, so dark backgrounds become light and the reverse. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --neutral-50: #16181d;
+  --neutral-100: #1f2228;
+  --neutral-200: #2c3038;
+  --neutral-300: #40444d;
+  --neutral-400: #555a64;
+  --neutral-500: #6b707a;
+  --neutral-600: #9a9ea7;
+  --neutral-700: #c9ccd2;
+  --neutral-800: #dcdee3;
+  --neutral-900: #eceef1;
+  --neutral-950: #f6f7f9;
+}
+
+/* Bolder text option. */
+:root[data-bold="true"] body {
+  font-weight: 500;
+}
+:root[data-bold="true"] .font-medium {
+  font-weight: 600;
+}
+:root[data-bold="true"] .font-semibold {
+  font-weight: 700;
+}
+
+/* Reduced motion option (and the system setting). */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* Native dropdown lists: some webviews ignore color-scheme for the popup, so colour the options. */
+select option,
+select optgroup {
+  background-color: var(--neutral-900);
+  color: var(--neutral-100);
+}
+select option:disabled {
+  color: var(--neutral-500);
+}
+
+/* Printing a certificate: only the certificate goes on the page, at full width. */
+/* Certificates (CertificateView): a copy sits at the top of <body>, hidden on screen. When printing,
+   only that copy shows, outside the app's scrolling panels, so it runs across as many pages as it
+   needs. Table header rows repeat on each page; rows and the signature block don't split. */
+.print-root {
+  display: none;
+}
+@page {
+  size: letter;
+  margin: 12mm;
+}
+@media print {
+  :root,
+  :root[data-theme] {
+    color-scheme: light !important;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+  .print-root {
+    display: block !important;
+  }
+  /* Paper sizes don't follow the window: fix the root size so rem-based text prints at about 10 pt. */
+  html {
+    font-size: 13px !important;
+  }
+  .cert-print tr,
+  .cert-foot {
+    break-inside: avoid;
+  }
+  .cert-print thead {
+    display: table-header-group;
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* Calmer focus and scrollbars on the dark theme. */
+* {
+  scrollbar-color: var(--neutral-700) transparent;
+}

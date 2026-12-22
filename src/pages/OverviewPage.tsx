@@ -1,177 +1,354 @@
-import React from "react";
 import {
-  Activity,
   AlertTriangle,
+  CalendarX,
   CheckCircle2,
+  CalendarCheck,
+  CalendarClock,
   Clock,
+  Flag,
   Gauge,
-  Thermometer,
-  Droplets,
-  ArrowUpRight,
+  Play,
+  Sigma,
+  Truck,
+  FileCheck2,
+  Receipt,
+  CircleDollarSign,
+  HandHelping,
+  Mail,
 } from "lucide-react";
-import { CalibrationAsset, CalibrationRecord } from "../types/metrology";
+import { useState } from "react";
+import { visibleBoxes } from "../utils/overviewBoxes";
+import { can } from "../data/permissions";
+import { DueNoticesModal } from "../components/DueNoticesModal";
+import { formatMoney, invoiceDue, monthSpend } from "../utils/purchasing";
+import type { PurchasingFilter } from "./PurchasingPage";
+import { AssetView, CalStatus } from "../types/metrology";
 import { StatusBadge } from "../components/StatusBadge";
+import { useAssetViews, useDb, useToday, useFormatDate } from "../data/hooks";
+import { tablesNeedingAttention } from "../data/views";
+import { daysBetween } from "../utils/dates";
+import { openReviewCount } from "../data/reviews";
+import { needsPlanning, plannedAssets, woDays } from "../utils/planning";
 
-interface Props {
-  assets: CalibrationAsset[];
-  records: CalibrationRecord[];
-  onSelectAsset: (asset: CalibrationAsset) => void;
-  onStartCalibration: (assetId: string) => void;
+/** Filters the Overview cards open the Assets tab with. */
+export interface AssetsPreset {
+  statuses?: CalStatus[];
+  dueWindow?: string;
+  custody?: string[];
 }
 
-export function OverviewPage({
-  assets,
-  records,
-  onSelectAsset,
-  onStartCalibration,
-}: Props) {
-  const inTol = assets.filter((a) => a.status === "In Tolerance").length;
-  const dueSoon = assets.filter((a) => a.status === "Due Soon").length;
-  const oot = assets.filter((a) => a.status === "Out of Tolerance").length;
-  const complianceRate = assets.length
-    ? ((inTol / assets.length) * 100).toFixed(1)
-    : "0.0";
+interface Props {
+  onOpenAsset: (assetId: string) => void;
+  onStartCalibration: (assetId: string) => void;
+  onSendOut: (assetId: string, contractorId?: string) => void;
+  onShowAssets: (preset: AssetsPreset) => void;
+  onOpenCertificate: (certNumber: string) => void;
+  /** Opens Uncertainty Tables filtered to the ones needing attention (D11 step 8). */
+  onShowTables: () => void;
+  onShowReview: () => void;
+  onShowCalendar: () => void;
+  onOpenWorkOrder: (id: string) => void;
+  /** Opens Purchasing with a starting filter (Part F step 10). */
+  onShowPurchasing: (f: PurchasingFilter) => void;
+}
 
-  const priorityQueue = assets.filter((a) => a.status !== "In Tolerance");
+const DUE_LIST_LIMIT = 12;
+
+/**
+ * Overview (D1): counts from the shared status rule, each opening the Assets tab already filtered;
+ * the due list (overdue first, then by due date); recent calibrations.
+ */
+export function OverviewPage({ onOpenAsset, onStartCalibration, onSendOut, onShowAssets, onOpenCertificate, onShowTables, onShowReview, onShowCalendar, onOpenWorkOrder, onShowPurchasing }: Props) {
+  const db = useDb();
+  const [notices, setNotices] = useState(false);
+  const fd = useFormatDate();
+  const today = useToday();
+  const all = useAssetViews();
+  const active = all.filter((a) => a.lifecycle === "Active");
+  const needsCal = active.filter((a) => a.calRequirement !== "No calibration required");
+  const count = (s: CalStatus) => active.filter((a) => a.status === s).length;
+
+  const overdue = count("Overdue");
+  const dueSoon = count("Due Soon");
+  const oot = count("Out of Tolerance");
+  const review = openReviewCount(db);
+  const planned = plannedAssets(db);
+  // Due within the window (or overdue) with no work order or send-out yet (H4 step 8).
+  const unplanned = active.filter(
+    (a) => needsPlanning(a) && (a.status === "Overdue" || a.status === "Due Soon") && !planned.has(a.id)
+  ).length;
+  const nextWo = db.workOrders
+    .filter((w) => w.active && !w.contractorId && (w.status === "Planned" || w.status === "In progress") && (w.endDate ?? w.plannedDate) >= today)
+    .sort((a, b) => a.plannedDate.localeCompare(b.plannedDate))[0];
+  const atContractor = active.filter((a) => a.custody === "At contractor").length;
+  const openLoans = db.checkOuts.filter((c) => !c.returnedAt);
+  const checkedOut = openLoans.length;
+  const overdueLoans = openLoans.filter((c) => c.expectedReturn && c.expectedReturn < today).length;
+  const boxes = visibleBoxes(db);
+  const shown = new Set(boxes.map((b) => b.id));
+  const order = new Map(boxes.map((b, i) => [b.id, i]));
+  const good = needsCal.filter((a) => a.status === "In Tolerance" || a.status === "Due Soon").length;
+  const compliance = needsCal.length ? (good / needsCal.length) * 100 : 100;
+  const tablesAttention = tablesNeedingAttention(db, today).length;
+  // Purchasing (Part F step 10).
+  const toApprove = db.invoices.filter((i) => i.status === "Received").length;
+  const dueInvoices = db.invoices.map((i) => invoiceDue(i, today, db.settings.invoiceDueSoonDays)).filter((d) => d === "Overdue" || d === "Due soon");
+  const overdueInvoices = dueInvoices.filter((d) => d === "Overdue").length;
+  const spend = monthSpend(db, today.slice(0, 7));
+
+  const days = (a: AssetView) => (a.dueDate ? daysBetween(today, a.dueDate) ?? -9999 : -9999);
+  const dueList = active
+    .filter((a) => ["Overdue", "Due Soon", "Out of Tolerance", "Needs Review", "Calibrate Before Use"].includes(a.status))
+    .sort((a, b) => {
+      // Overdue first, then failed / review, then by due date.
+      const rank = (x: AssetView) => (x.status === "Overdue" ? 0 : x.status === "Out of Tolerance" || x.status === "Needs Review" ? 1 : 2);
+      return rank(a) - rank(b) || days(a) - days(b);
+    });
+
+  const recent = [...db.records]
+    .filter((r) => r.active)
+    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt))
+    .slice(0, 5);
+
+  const cards: {
+    id: string;
+    label: string;
+    value: string | number;
+    hint: string;
+    icon: React.ReactNode;
+    tone: string;
+    preset: AssetsPreset;
+    onClick?: () => void;
+  }[] = [
+    { id: "active", label: "Active assets", value: active.length, hint: `${all.length - active.length} inactive`, icon: <Gauge className="w-4 h-4 text-indigo-400" />, tone: "text-zinc-100", preset: {} },
+    { id: "overdue", label: "Overdue", value: overdue, hint: "Past their due date", icon: <CalendarX className="w-4 h-4 text-orange-400" />, tone: overdue ? "text-orange-400" : "text-zinc-100", preset: { statuses: ["Overdue"] } },
+    { id: "dueSoon", label: `Due within ${db.settings.dueSoonDays} days`, value: dueSoon, hint: "Coming due", icon: <Clock className="w-4 h-4 text-amber-400" />, tone: dueSoon ? "text-amber-400" : "text-zinc-100", preset: { statuses: ["Due Soon"] } },
+    { id: "oot", label: "Out of tolerance", value: oot, hint: "Failed their last calibration", icon: <AlertTriangle className="w-4 h-4 text-rose-400" />, tone: oot ? "text-rose-400" : "text-zinc-100", preset: { statuses: ["Out of Tolerance"] } },
+    {
+      id: "unplanned", label: "Due, nothing planned",
+      value: unplanned,
+      hint: "Due soon or overdue, no work order",
+      icon: <CalendarClock className="w-4 h-4 text-amber-400" />,
+      tone: unplanned ? "text-amber-400" : "text-zinc-100",
+      preset: {},
+      onClick: onShowCalendar,
+    },
+    {
+      id: "review", label: "Needs review",
+      value: review,
+      hint: "Flagged, failed, or used a failed standard",
+      icon: <Flag className="w-4 h-4 text-fuchsia-300" />,
+      tone: review ? "text-fuchsia-300" : "text-zinc-100",
+      preset: {},
+      onClick: onShowReview,
+    },
+    {
+      id: "checkedOut",
+      label: "Checked out",
+      value: checkedOut,
+      hint: overdueLoans ? `${overdueLoans} past their return date` : "Lent to people",
+      icon: <HandHelping className="w-4 h-4 text-sky-300" />,
+      tone: overdueLoans ? "text-orange-400" : "text-zinc-100",
+      preset: { custody: ["Checked out"] },
+    },
+    { id: "atContractor", label: "At contractors", value: atContractor, hint: "Out for calibration", icon: <Truck className="w-4 h-4 text-sky-300" />, tone: "text-zinc-100", preset: { custody: ["At contractor"] } },
+    {
+      id: "compliance", label: "In compliance",
+      value: `${compliance.toFixed(1)}%`,
+      hint: `${good} of ${needsCal.length} in date and in tolerance`,
+      icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" />,
+      tone: compliance >= 95 ? "text-emerald-400" : compliance >= 85 ? "text-amber-400" : "text-rose-400",
+      preset: { statuses: ["In Tolerance", "Due Soon"] },
+    },
+    {
+      id: "nextPlanned", label: "Next planned day",
+      value: nextWo ? new Date((woDays(nextWo).find((d) => d >= today) ?? nextWo.plannedDate) + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—",
+      hint: nextWo ? `${nextWo.number} · ${nextWo.lines.length} item${nextWo.lines.length === 1 ? "" : "s"}` : "Nothing planned yet",
+      icon: <CalendarCheck className="w-4 h-4 text-sky-300" />,
+      tone: "text-zinc-100",
+      preset: {},
+      onClick: nextWo ? () => onOpenWorkOrder(nextWo.id) : onShowCalendar,
+    },
+    {
+      id: "invoicesApprove", label: "Invoices to approve",
+      value: toApprove,
+      hint: "Received, not yet approved",
+      icon: <FileCheck2 className="w-4 h-4 text-indigo-300" />,
+      tone: toApprove ? "text-indigo-300" : "text-zinc-100",
+      preset: {},
+      onClick: () => onShowPurchasing({ tab: "invoices", status: "Received" }),
+    },
+    {
+      id: "invoicesDue", label: "Invoices due",
+      value: dueInvoices.length,
+      hint: overdueInvoices ? `${overdueInvoices} overdue` : `Within ${db.settings.invoiceDueSoonDays} days`,
+      icon: <Receipt className="w-4 h-4 text-amber-400" />,
+      tone: overdueInvoices ? "text-orange-400" : dueInvoices.length ? "text-amber-400" : "text-zinc-100",
+      preset: {},
+      onClick: () => onShowPurchasing({ tab: "invoices", dueOnly: true }),
+    },
+    {
+      id: "spend", label: "Spend this month",
+      value: formatMoney(spend, db.settings.currencySymbol),
+      hint: "Invoiced, not void",
+      icon: <CircleDollarSign className="w-4 h-4 text-emerald-400" />,
+      tone: "text-zinc-100",
+      preset: {},
+      onClick: () => onShowPurchasing({ tab: "invoices" }),
+    },
+    ...(db.settings.uncertaintyOn
+      ? [
+          {
+            id: "tables", label: "Uncertainty tables",
+            value: tablesAttention,
+            hint: tablesAttention ? "Need attention" : "All up to date",
+            icon: <Sigma className="w-4 h-4 text-indigo-400" />,
+            tone: tablesAttention ? "text-amber-400" : "text-zinc-100",
+            preset: {},
+            onClick: onShowTables,
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Lab Environmental Telemetry Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 rounded-xl bg-zinc-900/50 border border-zinc-800/80 text-xs">
-        <div className="flex items-center gap-2 text-zinc-300">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="font-medium">Primary Standards Bay Telemetry</span>
-          <span className="text-zinc-500">• ISO/IEC 17025 §6.3 Compliant</span>
+    <div className="space-y-6 text-xs">
+      {can(db, "notices") && (
+        <div className="flex justify-end">
+          <button type="button" onClick={() => setNotices(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer">
+            <Mail className="w-3.5 h-3.5" /> Email due notices
+          </button>
         </div>
-        <div className="flex items-center gap-6 font-mono text-zinc-300">
-          <span className="inline-flex items-center gap-1.5">
-            <Thermometer className="w-3.5 h-3.5 text-indigo-400" />
-            23.02 °C <span className="text-zinc-500">(±0.5 °C)</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Droplets className="w-3.5 h-3.5 text-indigo-400" />
-            44.6 %RH <span className="text-zinc-500">(30–55%)</span>
-          </span>
-        </div>
+      )}
+      {notices && <DueNoticesModal onClose={() => setNotices(false)} />}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-3">
+        {cards
+          .filter((c) => shown.has(c.id))
+          .sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+          .map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={() => (c.onClick ? c.onClick() : onShowAssets(c.preset))}
+              title={c.onClick ? undefined : "Open the asset list with this filter"}
+              className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900 text-left space-y-1.5 cursor-pointer"
+            >
+              <span className="flex items-center justify-between text-zinc-400">
+                {c.label}
+                {c.icon}
+              </span>
+              <span className={`block text-3xl font-mono font-semibold ${c.tone}`}>{c.value}</span>
+              <span className="block text-[0.75rem] text-zinc-500">{c.hint}</span>
+            </button>
+          ))}
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-2">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Total Controlled Assets</span>
-            <Gauge className="w-4 h-4 text-indigo-400" />
-          </div>
-          <div className="text-2xl font-mono font-semibold text-zinc-100">{assets.length}</div>
-          <p className="text-[11px] text-zinc-500">100% NIST / PTB traceable</p>
-        </div>
-
-        <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-2">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>In-Tolerance Compliance</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="text-2xl font-mono font-semibold text-emerald-400">
-            {complianceRate}%
-          </div>
-          <p className="text-[11px] text-zinc-500">{inTol} assets verified active</p>
-        </div>
-
-        <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-2">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Due Within 30 Days</span>
-            <Clock className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="text-2xl font-mono font-semibold text-amber-400">{dueSoon}</div>
-          <p className="text-[11px] text-zinc-500">Scheduled for bench intake</p>
-        </div>
-
-        <div className="p-4 rounded-xl bg-zinc-900/50 border border-zinc-800/80 space-y-2">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Open OOT Investigations</span>
-            <AlertTriangle className="w-4 h-4 text-rose-400" />
-          </div>
-          <div className="text-2xl font-mono font-semibold text-rose-400">{oot}</div>
-          <p className="text-[11px] text-zinc-500">Quarantined pending adjustment</p>
-        </div>
-      </div>
-
-      {/* Two-Column Action Queue & Recent Certificates */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 rounded-xl bg-zinc-900/40 border border-zinc-800/80 overflow-hidden">
-          <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              Action Required — Due Soon & Out of Tolerance
-            </h2>
-            <span className="text-[11px] font-mono text-zinc-500">
-              {priorityQueue.length} items
-            </span>
-          </div>
-          <div className="divide-y divide-zinc-800/60">
-            {priorityQueue.map((asset) => (
-              <div
-                key={asset.id}
-                onClick={() => onSelectAsset(asset)}
-                className="px-4 py-3.5 flex items-center justify-between hover:bg-zinc-800/30 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <span className="font-mono text-xs text-indigo-400">{asset.id}</span>
-                  <div>
-                    <p className="text-xs font-medium text-zinc-100">{asset.name}</p>
-                    <p className="text-[11px] text-zinc-500">
-                      {asset.manufacturer} {asset.model} • Due {asset.dueDate}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <StatusBadge status={asset.status} />
+      {(shown.has("needsAttention") || shown.has("recent")) && (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+          {/* Due list */}
+          {shown.has("needsAttention") && (
+            <section className={`${shown.has("recent") ? "xl:col-span-2" : "xl:col-span-3"} rounded-xl bg-zinc-900/50 border border-zinc-800/80 overflow-hidden`}>
+              <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between">
+                <span className="font-semibold text-zinc-200">Needs attention ({dueList.length})</span>
+                {dueList.length > DUE_LIST_LIMIT && (
                   <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onStartCalibration(asset.id);
-                    }}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 cursor-pointer"
+                    type="button"
+                    onClick={() => onShowAssets({ statuses: ["Overdue", "Due Soon", "Out of Tolerance", "Needs Review", "Calibrate Before Use"] })}
+                    className="text-indigo-400 hover:text-indigo-300 cursor-pointer"
                   >
-                    Calibrate
+                    View all
                   </button>
-                </div>
+              )}
+            </div>
+            {dueList.length === 0 ? (
+              <div className="p-8 text-center text-zinc-400">
+                <CheckCircle2 className="w-5 h-5 mx-auto text-emerald-400 mb-2" />
+                Nothing overdue, failed or due in the next {db.settings.dueSoonDays} days.
               </div>
-            ))}
-          </div>
-        </div>
+            ) : (
+              <div className="divide-y divide-zinc-800/70">
+                {dueList.slice(0, DUE_LIST_LIMIT).map((a) => {
+                  const d = a.dueDate ? daysBetween(today, a.dueDate) : null;
+                  return (
+                    <div key={a.id} className="px-4 py-2.5 flex items-center gap-3 hover:bg-zinc-800/30">
+                      <button type="button" onClick={() => onOpenAsset(a.id)} className="flex-1 min-w-0 text-left cursor-pointer">
+                        <span className="font-mono text-indigo-400">{a.id}</span>{" "}
+                        <span className="text-zinc-100">{a.name}</span>
+                        <span className="block text-zinc-500 truncate">
+                          {a.dueDate ? `Due ${fd(a.dueDate)}` : "No due date"}
+                          {d !== null && (d < 0 ? ` · ${-d} days overdue` : d === 0 ? " · today" : ` · in ${d} days`)}
+                          {a.toolOwner && ` · ${a.toolOwner}`}
+                          {a.calibrationProvider === "External" && ` · outside cal${a.contractorName ? ` (${a.contractorName})` : ""}`}
+                          {planned.get(a.id) && ` · planned ${fd(planned.get(a.id)!.date)}`}
+                        </span>
+                      </button>
+                      <StatusBadge status={a.status} />
+                      {a.custody === "At contractor" ? (
+                        <span className="px-2.5 py-1.5 text-zinc-400">At contractor</span>
+                      ) : a.calibrationProvider === "External" ? (
+                        <button
+                          type="button"
+                          onClick={() => onSendOut(a.id, a.assignedContractorId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                        >
+                          <Truck className="w-3.5 h-3.5" /> Send out
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onStartCalibration(a.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" /> Calibrate
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+          )}
 
-        <div className="rounded-xl bg-zinc-900/40 border border-zinc-800/80 overflow-hidden">
-          <div className="px-4 py-3 border-b border-zinc-800/80 flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              Recent Calibration Runs
-            </h2>
-            <Activity className="w-3.5 h-3.5 text-zinc-500" />
-          </div>
-          <div className="divide-y divide-zinc-800/60">
-            {records.slice(0, 4).map((rec) => (
-              <div key={rec.recordId} className="px-4 py-3 space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-indigo-400">{rec.certNumber}</span>
-                  <span className="font-mono text-[11px] text-zinc-500">{rec.date}</span>
+          {/* Recent calibrations */}
+          {shown.has("recent") && (
+            <section className={`${shown.has("needsAttention") ? "" : "xl:col-span-3"} rounded-xl bg-zinc-900/50 border border-zinc-800/80 overflow-hidden h-fit`}>
+              <div className="px-4 py-3 border-b border-zinc-800/80 font-semibold text-zinc-200">Recent calibrations</div>
+              {recent.length === 0 ? (
+                <div className="p-6 text-center text-zinc-500">No calibrations yet.</div>
+              ) : (
+                <div className="divide-y divide-zinc-800/70">
+                  {recent.map((r) => (
+                    <button
+                      key={r.recordId}
+                      type="button"
+                      onClick={() => onOpenCertificate(r.certNumber)}
+                      className="w-full px-4 py-2.5 text-left hover:bg-zinc-800/30 cursor-pointer"
+                    >
+                      <span className="flex items-center justify-between">
+                        <span>
+                          <span className="font-mono text-indigo-400">{r.assetId}</span>{" "}
+                          <span className="text-zinc-200">{r.assetName}</span>
+                        </span>
+                        <span
+                          className={`font-mono ${
+                            r.overallStatus === "Fail" ? "text-rose-400" : r.overallStatus === "Adjusted & Pass" ? "text-amber-300" : "text-emerald-400"
+                          }`}
+                        >
+                          {r.overallStatus}
+                        </span>
+                      </span>
+                      <span className="block text-zinc-500">
+                        {fd(r.date)} · {r.technician} · {r.certNumber}
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                <p className="text-zinc-200 font-medium truncate">{rec.assetName}</p>
-                <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                  <span>Tech: {rec.technician}</span>
-                  <span
-                    className={
-                      rec.overallStatus === "Fail"
-                        ? "text-rose-400 font-mono"
-                        : "text-emerald-400 font-mono"
-                    }
-                  >
-                    {rec.overallStatus}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+            )}
+          </section>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }
